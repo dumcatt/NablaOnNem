@@ -8,7 +8,7 @@ if not exist "%~dp0build\obj_bridge" mkdir "%~dp0build\obj_bridge"
 if not exist "%~dp0build\obj_probe" mkdir "%~dp0build\obj_probe"
 
 cl /nologo /O2 /MT /EHsc /W4 /std:c++17 /LD /I"%~dp0src" ^
-    "%~dp0src\dllmain.cpp" "%~dp0src\hook.cpp" ^
+    "%~dp0src\dllmain.cpp" "%~dp0src\hook.cpp" "%~dp0src\resolver.cpp" ^
     /Fe:"%~dp0build\nablaonnem.dll" /Fo:"%~dp0build\obj_bridge\\" /link /DLL
 if errorlevel 1 exit /b 1
 

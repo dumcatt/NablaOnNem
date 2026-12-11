@@ -1,4 +1,4 @@
-// NablaOnNem: restore BIO2/BI2A RGB lights in SDVX7 (KFC7) Valkyrie mode.
+// NablaOnNem: restore BIO2/BI2A RGB lights in SDVX7 (KFC7 and later) Valkyrie mode.
 //
 // With the "Force BIO2 (KFC) IO in Valkyrie mode" patch, KFC7 still renders
 // the Valkyrie (UFC) tape LED frames, but it has no code left that feeds the
@@ -7,19 +7,21 @@
 // output on the game's IO thread. Nothing here calls into spice, so it works
 // with real IO (libacio) as well as with emulated IO.
 //
-// soundvoltex.dll KFC7 0x694cd6fa:
-//   0x5ade80  bmio::api::SoundVoltexLedUfc factory (out shared_ptr*, IHal*)
+// Hook points are found at startup by resolver.cpp (RTTI, std::function
+// thunks, imports, unwind data), so no build-specific addresses are used.
+// RVAs below are from KFC7 0x694cd6fa / update 0x6adae954, for reference:
+//   0x5ade80 / 0x6288f0  bmio::api::SoundVoltexLedUfc factory (out shared_ptr*, IHal*)
 //             object: three 428-colour RGB frame buffers at +0x060/+0x564/+0xA68
-//   0x5ae480  bmio::api::SoundVoltexLedKfc pull (this, hal, Output*),
+//   0x5ae480 / 0x628ef0  bmio::api::SoundVoltexLedKfc pull (this, hal, Output*),
 //             called by the BI2A HAL every IO tick (~180 Hz)
-//   Output vtable 0x8f2fc8, slot 1 = SetRgb(zone, const uint8_t rgb[3]):
+//   Output vtable 0x8f2fc8 / 0x987ca8, slot 1 = SetRgb(zone, const uint8_t rgb[3]):
 //             zone 0 wing upper  -> ac_io_bi2a_control_led_bright 28..30
 //             zone 1 wing lower  -> 31..33
 //             zone 2 woofer      -> 0, 1, 3
 //             zone 3 controller  -> 4..6
 //             zone 4 generator   -> 18..20
-//   0x5ae7f0  bmio::api::SoundVoltexPopLedKfc pull (this, hal, Output*)
-//   Output vtable 0x8f3008, slot 1 = SetLamp(index, bool):
+//   0x5ae7f0 / 0x629260  bmio::api::SoundVoltexPopLedKfc pull (this, hal, Output*)
+//   Output vtable 0x8f3008 / 0x987c90, slot 1 = SetLamp(index, bool):
 //             0 POP -> 24, 1 title left -> 25, 2 title right -> 26
 
 #include <windows.h>
@@ -32,18 +34,12 @@
 #include <string>
 #include <vector>
 #include "hook.h"
+#include "resolver.h"
 
 namespace {
 
-constexpr DWORD kExpectedTimestamp = 0x694cd6fa;
-constexpr uintptr_t RVA_UFC_API_CREATE = 0x5ade80;
-constexpr uintptr_t RVA_KFC_API_PULL = 0x5ae480;
-constexpr uintptr_t RVA_KFC_OUTPUT_VT = 0x8f2fc8;
-constexpr uintptr_t RVA_POP_API_PULL = 0x5ae7f0;
-constexpr uintptr_t RVA_POP_OUTPUT_VT = 0x8f3008;
-constexpr size_t kApiQueueCount = 0x80;
-
-constexpr size_t kUfcBufOff[3] = {0x60, 0x564, 0xA68};
+resolver::Targets g_t;
+constexpr size_t kApiQueueCount = 0x80; // pending-command count in a bmio api object
 constexpr size_t kUfcBufLen = 428 * 3;
 
 const char* kConfigFile = "nablaonnem.ini";
@@ -396,7 +392,7 @@ bool ReadFrame(uint8_t* frame) {
     if (!obj) return false;
     static uint8_t cur[3][kUfcBufLen];
     for (int i = 0; i < 3; ++i) {
-        if (!SafeCopy(cur[i], reinterpret_cast<void*>(obj + kUfcBufOff[i]), kUfcBufLen)) {
+        if (!SafeCopy(cur[i], reinterpret_cast<void*>(obj + g_t.ufcBufOff[i]), kUfcBufLen)) {
             g_ufcApi = 0;
             Log("Valkyrie LED frame source %p is gone", (void*)obj);
             return false;
@@ -437,7 +433,7 @@ void __fastcall KfcPullHook(void* self, void* hal, void* output) {
     if (!output) return;
 
     uintptr_t vt = *reinterpret_cast<uintptr_t*>(output);
-    if (vt != g_sv + RVA_KFC_OUTPUT_VT) return;
+    if (vt != g_t.kfcOutputVt) return;
     auto setRgb = reinterpret_cast<SetRgbFn*>(vt)[1];
 
     static uint8_t frame[kUfcBufLen];
@@ -476,7 +472,7 @@ void __fastcall PopPullHook(void* self, void* hal, void* output) {
     g_origPopPull(self, hal, output);
     if (!output) return;
     uintptr_t vt = *reinterpret_cast<uintptr_t*>(output);
-    if (vt != g_sv + RVA_POP_OUTPUT_VT) return;
+    if (vt != g_t.popOutputVt) return;
 
     DWORD now = GetTickCount();
     bool refresh = !g_lampSentOnce || pending != 0 ||
@@ -493,22 +489,32 @@ void __fastcall PopPullHook(void* self, void* hal, void* output) {
     }
 }
 
-bool PrologueMatches(uintptr_t addr, const char* hex) {
-    auto nib = [](char c) -> unsigned {
-        return (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : 0;
-    };
-    size_t n = std::strlen(hex) / 2;
-    for (size_t i = 0; i < n; ++i) {
-        unsigned v = (nib(hex[i * 2]) << 4) | nib(hex[i * 2 + 1]);
-        if (reinterpret_cast<const uint8_t*>(addr)[i] != static_cast<uint8_t>(v)) return false;
+// The detour copies the first >= 5 bytes into a trampoline. That is only
+// safe when none of them is a short or conditional branch, which hook.cpp
+// cannot relocate; a future build that starts a function that way is refused
+// instead of crashing.
+bool PrologueHookable(uintptr_t addr) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(addr);
+    size_t n = 0;
+    while (n < 5) {
+        int len = hook::DecodeInstructionLength(p + n);
+        if (len <= 0) return false;
+        size_t i = n;
+        while (i < n + len && ((p[i] >= 0x40 && p[i] <= 0x4f) || p[i] == 0x66 || p[i] == 0x67 || p[i] == 0xf2 ||
+                               p[i] == 0xf3))
+            ++i;
+        uint8_t op = p[i];
+        if ((op >= 0x70 && op <= 0x7f) || op == 0xeb || op == 0xe3) return false;
+        if (op == 0x0f && p[i + 1] >= 0x80 && p[i + 1] <= 0x8f) return false;
+        n += static_cast<size_t>(len);
     }
     return true;
 }
 
-bool Install(uintptr_t rva, const char* prologue, void* detour, void** orig, const char* name) {
-    uintptr_t addr = g_sv + rva;
-    if (!PrologueMatches(addr, prologue)) {
-        Log("%s: prologue mismatch at rva 0x%llx", name, (unsigned long long)rva);
+bool Install(uintptr_t addr, void* detour, void** orig, const char* name) {
+    if (!PrologueHookable(addr)) {
+        Log("%s: function at rva 0x%llx starts with code that can't be hooked", name,
+            (unsigned long long)(addr - g_sv));
         return false;
     }
     if (!hook::InstallHook(reinterpret_cast<void*>(addr), detour, orig)) {
@@ -525,27 +531,28 @@ DWORD WINAPI InitWorker(LPVOID) {
 
     auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(g_sv);
     auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(g_sv + dos->e_lfanew);
-    if (nt->FileHeader.TimeDateStamp != kExpectedTimestamp) {
-        Log("soundvoltex.dll TimeDateStamp 0x%08x is not supported (need 0x%08x); disabled",
-            nt->FileHeader.TimeDateStamp, kExpectedTimestamp);
-        return 1;
-    }
+    Log("soundvoltex.dll @ %p, TimeDateStamp 0x%08x, SizeOfImage 0x%x", sv, nt->FileHeader.TimeDateStamp,
+        nt->OptionalHeader.SizeOfImage);
 
     LoadConfig();
     Log("NablaOnNem loaded, mapping:");
     LogConfig();
 
+    DWORD t0 = GetTickCount();
+    if (!resolver::Resolve(g_sv, g_t, &Log)) {
+        Log("Could not find the LED code in this soundvoltex.dll; lights stay off");
+        return 1;
+    }
+    Log("Resolved in %lu ms", GetTickCount() - t0);
+
     // Install the source hook first so the frame object is captured before the
     // bridge can run.
-    bool ok = Install(RVA_UFC_API_CREATE, "488bc4488948085657415441564157",
-                      reinterpret_cast<void*>(&UfcCreateHook), reinterpret_cast<void**>(&g_origUfcCreate),
-                      "frame source hook") &&
-              Install(RVA_KFC_API_PULL, "40565741564883ec3048c7442420feff",
-                      reinterpret_cast<void*>(&KfcPullHook), reinterpret_cast<void**>(&g_origKfcPull),
+    bool ok = Install(g_t.ufcApiCreate, reinterpret_cast<void*>(&UfcCreateHook),
+                      reinterpret_cast<void**>(&g_origUfcCreate), "frame source hook") &&
+              Install(g_t.kfcPull, reinterpret_cast<void*>(&KfcPullHook), reinterpret_cast<void**>(&g_origKfcPull),
                       "BI2A output hook");
     if (ok && (g_lampOn[0] || g_lampOn[1] || g_lampOn[2]))
-        Install(RVA_POP_API_PULL, "40565741564883ec3048c7442420feff",
-                reinterpret_cast<void*>(&PopPullHook), reinterpret_cast<void**>(&g_origPopPull),
+        Install(g_t.popPull, reinterpret_cast<void*>(&PopPullHook), reinterpret_cast<void**>(&g_origPopPull),
                 "BI2A lamp hook");
     Log(ok ? "Hooks installed" : "Hooks not installed; lights stay off");
     return ok ? 0 : 1;

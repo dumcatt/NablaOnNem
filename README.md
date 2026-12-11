@@ -6,7 +6,21 @@ Restores the BIO2/BI2A RGB lights in SDVX7 (KFC7) when it runs in Valkyrie mode 
 
 KFC7 still renders the Valkyrie LED frames in that mode, but it no longer has the code that fed the BI2A RGB zones. NablaOnNem averages each Valkyrie strip and passes the colours to the game's own BI2A LED output on the game's IO thread. It calls no spice functions, so it works with real IO (libacio) as well as with emulated IO.
 
-Only `soundvoltex.dll` with TimeDateStamp `0x694cd6fa` is supported. On any other build it logs that and does nothing.
+## Game updates
+NablaOnNem doesn't use fixed addresses. At startup it finds the code it needs in whatever `soundvoltex.dll` is loaded, using data that stays stable between builds: RTTI class names, the bmio `std::function` thunks, the `libacio` import and the unwind table. The log lists what it found:
+```
+resolver: BI2A RGB output vtable   rva 0x987ca8
+...
+Resolved in 94 ms
+```
+Tested on `0x694cd6fa` (KFC7) and `0x6adae954` (update). If a future build changes the LED code itself, the log says which piece wasn't found and the lights stay off. It won't hook anything it doesn't recognise.
+
+The Force BIO2 patch has to match the build too. On both builds it's the same 2-byte change, `87 05` → `A7 0C`:
+
+| Build | File offset in `soundvoltex.dll` |
+|---|---|
+| `0x694cd6fa` | 5792309 (`0x586235`) |
+| `0x6adae954` | 6291109 (`0x5FFEA5`) |
 
 ## Usage
 Copy `build\nablaonnem.dll` next to `spice64.exe`:
@@ -48,7 +62,7 @@ refresh_ms=1000
 - The IC card reader LED from spice-sdvxio isn't part of the Valkyrie frame, so it isn't mapped here.
 
 ## Probe
-`build\nablaonnem_probe.dll` is the diagnostic build used to find all this. It only observes, and logs to `nablaonnem_probe.log`. Load one DLL or the other, not both.
+`build\nablaonnem_probe.dll` is the diagnostic build used to find all this. It still uses fixed KFC7 (`0x694cd6fa`) addresses. It only observes, and logs to `nablaonnem_probe.log`. Load one DLL or the other, not both.
 
 ## Build
 `build.bat` (VS 2026 Build Tools, x64) builds both DLLs.
