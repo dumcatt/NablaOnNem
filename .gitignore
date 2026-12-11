@@ -1,0 +1,40 @@
+# Proprietary game data & update packs
+KFC6/
+KFC7/
+Update/
+
+# Build output directory
+FXRestoreDLL/build/
+build/
+
+# Compiled binaries, objects, and MSVC artifacts
+*.obj
+*.o
+*.dll
+*.exe
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.idb
+*.res
+*.tlog
+*.lastbuildstate
+
+# Runtime logs and crash dumps
+*.log
+*.dmp
+
+# IDE / editor / OS files
+.vs/
+.vscode/
+*.user
+*.suo
+*.sln.docstates
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python / scratch artifacts
+__pycache__/
+*.py[cod]
