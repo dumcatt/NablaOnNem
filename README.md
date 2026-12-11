@@ -1,6 +1,9 @@
 # NablaOnNem
 Restores the BIO2/BI2A RGB lights in SDVX7 (KFC7) when it runs in Valkyrie mode with the "Force BIO2 (KFC) IO in Valkyrie mode" patch.
 
+
+<img height="300" alt="image" src="https://github.com/dumcatt/NablaOnNem/blob/main/Viewer/preview.gif?raw=true" />
+
 KFC7 still renders the Valkyrie LED frames in that mode, but it no longer has the code that fed the BI2A RGB zones. NablaOnNem averages each Valkyrie strip and passes the colours to the game's own BI2A LED output on the game's IO thread. It calls no spice functions, so it works with real IO (libacio) as well as with emulated IO.
 
 Only `soundvoltex.dll` with TimeDateStamp `0x694cd6fa` is supported. On any other build it logs that and does nothing.
@@ -49,3 +52,6 @@ refresh_ms=1000
 
 ## Build
 `build.bat` (VS 2026 Build Tools, x64) builds both DLLs.
+
+
+###### obligatory AI slop code warning
